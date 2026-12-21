@@ -2,7 +2,7 @@ openapi: 3.1.0
 
 info:
   title: Wheel the World — Accessibility Data Catalog API
-  version: 0.1.0-beta
+  version: 0.2.0-beta
   description: |
     REST API that provides third-party partners with access to Wheel the World's
     catalog of accessibility information.
@@ -12,12 +12,62 @@ info:
     > compatibility is not guaranteed until a stable release is announced.
 
     ## Authentication
-    All requests require a Bearer token issued by the Wheel the World customer
-    service team. Include it in every request:
+    Wheel the World issues each client an **API key** and a **shared secret**.
+    The shared secret is never sent over the wire: every request carries a
+    signature built from it instead, in the `Authorization` header:
 
     ```
-    Authorization: Bearer <your_token>
+    Authorization: SIGN apikey=<api_key>,signature=<signature>,timestamp=<timestamp>
     ```
+
+    The three fields must appear in this order, separated by commas with no spaces.
+
+    - `timestamp` — the current Unix time in **seconds** (UTC).
+    - `signature` — the lowercase hex SHA-512 digest of the API key, the shared
+      secret and the timestamp, concatenated in that order with no separator:
+      `hex(sha512(api_key + shared_secret + timestamp))`.
+
+    The signature is valid for **30 seconds** around the given timestamp, so it
+    must be computed for each request, and the client's clock must be in sync
+    (NTP). Requests with a missing, malformed, mismatched or expired signature
+    receive `401 Unauthorized`.
+
+    Example (Node.js):
+
+    ```js
+    const { createHash } = require('crypto');
+
+    const timestamp = Math.floor(Date.now() / 1000).toString();
+    const signature = createHash('sha512')
+      .update(API_KEY + SHARED_SECRET + timestamp)
+      .digest('hex');
+    const authorization = `SIGN apikey=${API_KEY},signature=${signature},timestamp=${timestamp}`;
+    ```
+
+    Example (Python):
+
+    ```python
+    import hashlib, time
+
+    timestamp = str(int(time.time()))
+    signature = hashlib.sha512((API_KEY + SHARED_SECRET + timestamp).encode()).hexdigest()
+    authorization = f"SIGN apikey={API_KEY},signature={signature},timestamp={timestamp}"
+    ```
+
+    ## Keeping a copy of the catalog in sync
+    1. Note the current time, then page through `GET /listings` (no
+       `updatedAfter`) with `limit` and `offset` until `offset + limit` reaches
+       `pagination.total`, to get every listing reference.
+    2. Fetch the content of the listings you need with `POST /listings/content`,
+       in batches of up to 100 references.
+    3. Afterwards, call `GET /listings?updatedAfter=<the time noted at the start
+       of your last sync>` periodically, paging the same way. It returns only
+       the listings that changed since then, including the ones that were
+       deleted (`deleted: true`), so you can refresh or remove them on your side.
+
+    Keep the same `updatedAfter` for every page of one sync. Results are sorted
+    by `updatedAt`, oldest first, so a listing that changes while you page moves
+    to the end of the list: you may see it twice, but you never miss it.
   contact:
     name: Wheel the World Customer Service
     email: partners@wheeltheworld.com
@@ -29,147 +79,200 @@ servers:
     description: Production
 
 security:
-  - bearerAuth: []
+  - signedApiKey: []
 
 tags:
   - name: Listings
     description: Accessibility catalog listings.
 
 paths:
-  /listings/{listingType}/{listingId}:
+  /listings:
     get:
-      operationId: getListing
-      summary: Get a listing by type and ID
+      operationId: listListingReferences
+      summary: List listing references
       description: |
-        Returns the full listing record — including accessibility information and,
-        for `placesToStay` listings, the rooms collection — for the given type and
-        catalog ID.
+        Returns a reference to every listing in the catalog: its type, ID, last
+        update time and whether it has been deleted.
+
+        With `updatedAfter`, returns only the listings updated strictly after
+        that moment. Deleted listings are included, with `deleted: true`, so that
+        clients can remove them from their own copy of the catalog.
+
+        Results are paginated with `limit` and `offset`, and sorted by
+        `updatedAt` ascending, then by `listingType` and `listingId`, so the
+        order is stable across pages.
       tags:
         - Listings
       parameters:
-        - $ref: '#/components/parameters/listingType'
-        - $ref: '#/components/parameters/listingId'
+        - $ref: '#/components/parameters/updatedAfter'
+        - $ref: '#/components/parameters/limit'
+        - $ref: '#/components/parameters/offset'
       responses:
         '200':
-          description: Listing found.
+          description: The listing references.
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Listing'
+                $ref: '#/components/schemas/ListingReferenceList'
               examples:
-                placesToStay:
-                  summary: A hotel listing
+                default:
                   value:
-                    id: hotel-abc-123
-                    type: placesToStay
-                    name: The Accessible Inn
-                    provider:
-                      code: partner-x
-                      id: PX-00042
-                    accessibility:
-                      areas:
-                        - name: Building Entrance
-                          featureSets:
-                            - type: entrance
-                              featureSet:
-                                areThereStepsInEntrance:
-                                  name: areThereStepsInEntrance
-                                  type: BOOLEAN
-                                  value: true
-                                widthOfDoor:
-                                  name: widthOfDoor
-                                  type: NUMBER
-                                  value: 90
-                                  unit: cm
-                      photos:
-                        - areaTag: entrance
-                          name: Building Entrance
-                          sections:
-                            - sectionTag: main-door
-                              name: Main door
-                              urls:
-                                - https://cdn.wheeltheworld.com/photos/hotel-abc-123/entrance-01.jpg
-                                - https://cdn.wheeltheworld.com/photos/hotel-abc-123/entrance-02.jpg
-                    rooms:
-                      - id: room-001
-                        name: Accessible King Room
-                        provider:
-                          code: partner-x
-                          id: PX-00042-R1
-                        accessibility:
-                          areas:
-                            - name: shower
-                              featureSets:
-                                - type: conditional-question
-                                  featureSet:
-                                    bedHeight:
-                                      name: Bed height
-                                      type: NUMBER
-                                      value: 55
-                                      unit: cm
-                                    hasHoistCeiling:
-                                      name: Ceiling hoist available
-                                      type: BOOLEAN
-                                      value: false
-                          photos:
-                            - areaTag: bedroom
-                              name: Bedroom
-                              sections:
-                                - name: General
-                                  urls:
-                                    - https://cdn.wheeltheworld.com/photos/hotel-abc-123/room-001-01.jpg
-                standaloneProduct:
-                  summary: A tour listing
-                  value:
-                    id: tour-xyz-456
-                    type: standaloneProducts
-                    name: Wheelchair-Friendly City Tour
-                    provider:
-                      code: partner-y
-                      id: PY-00099
-                    accessibility:
-                      areas:
-                        - name: Transportation
-                          featureSets:
-                            - type: vehicle
-                              featureSet:
-                                hasWheelchairRamp:
-                                  name: Wheelchair ramp on vehicle
-                                  type: BOOLEAN
-                                  value: true
+                    listings:
+                      - listingId: '1042'
+                        listingType: placesToStay
+                        updatedAt: '2026-12-18T14:03:21Z'
+                        deleted: false
+                      - listingId: '877'
+                        listingType: standaloneProducts
+                        updatedAt: '2026-12-19T09:41:07Z'
+                        deleted: false
+                      - listingId: '312'
+                        listingType: placesToStay
+                        updatedAt: '2026-12-20T17:15:44Z'
+                        deleted: true
+                    pagination:
+                      limit: 3
+                      offset: 0
+                      total: 8214
+        '400':
+          $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
-        '404':
-          $ref: '#/components/responses/NotFound'
+
+  /listings/content:
+    post:
+      operationId: getListingsContent
+      summary: Get the content of several listings
+      description: |
+        Returns the accessibility content of the listings named in the request
+        body, in the order they were requested. Up to 100 references per request.
+
+        This operation only reads: it is a `POST` so that the references travel
+        in the body instead of the URL.
+
+        - A deleted listing is returned with `deleted: true` and `a11y: null`.
+        - A reference that does not match any listing is returned in `notFound`
+          rather than failing the whole request.
+        - A reference requested more than once is returned once.
+      tags:
+        - Listings
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ListingContentRequest'
+            examples:
+              default:
+                value:
+                  listings:
+                    - listingId: '1042'
+                      listingType: placesToStay
+                    - listingId: '312'
+                      listingType: placesToStay
+                    - listingId: '99999'
+                      listingType: standaloneProducts
+      responses:
+        '200':
+          description: The content of the requested listings.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ListingContentList'
+              examples:
+                default:
+                  value:
+                    listings:
+                      - listingId: '1042'
+                        listingType: placesToStay
+                        updatedAt: '2026-12-18T14:03:21Z'
+                        deleted: false
+                        a11y:
+                          compliances:
+                            - name: STEP_FREE_ENTRANCE
+                              value: true
+                            - name: HOTEL_EQUIPMENT_AVAILABLE
+                              value: false
+                          information:
+                            - id: common-areas
+                              name: Common areas
+                              areas:
+                                - id: entrance
+                                  ids:
+                                    - entrance
+                                  name: Entrance
+                                  shortName: Entrance
+                                  icon: entrance
+                                  sections:
+                                    - name: access
+                                      displayName: Access
+                                      icon: door
+                                      attributes:
+                                        - label: Step-free entrance
+                                          status: success
+                                        - title: Door width
+                                          label: 90 cm
+                                          status: neutral
+                              groupedAreas: []
+                      - listingId: '312'
+                        listingType: placesToStay
+                        updatedAt: '2026-12-20T17:15:44Z'
+                        deleted: true
+                        a11y: null
+                    notFound:
+                      - listingId: '99999'
+                        listingType: standaloneProducts
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
 
 components:
 
   securitySchemes:
-    bearerAuth:
-      type: http
-      scheme: bearer
-      description: Bearer token issued by Wheel the World.
+    signedApiKey:
+      type: apiKey
+      in: header
+      name: Authorization
+      description: |
+        `SIGN apikey=<api_key>,signature=<signature>,timestamp=<timestamp>`, where
+        `timestamp` is the current Unix time in seconds and `signature` is
+        `hex(sha512(api_key + shared_secret + timestamp))`. Valid for 30 seconds.
+        See the API description for details and examples.
 
   parameters:
-    listingType:
-      name: listingType
-      in: path
-      required: true
+    updatedAfter:
+      name: updatedAfter
+      in: query
+      required: false
       description: |
-        The type of listing to retrieve.
-        - `placesToStay` — hotels, hostels, inns, and similar accommodations.
-        - `standaloneProducts` — activities, tours, restaurants, and similar.
-      schema:
-        $ref: '#/components/schemas/ListingType'
-    listingId:
-      name: listingId
-      in: path
-      required: true
-      description: The listing's catalog ID.
+        ISO 8601 date-time. When present, only listings updated strictly after
+        this moment are returned. When absent, every listing is returned.
+        A value without a time zone offset is rejected.
       schema:
         type: string
+        format: date-time
         examples:
-          - hotel-abc-123
+          - '2026-12-18T00:00:00Z'
+    limit:
+      name: limit
+      in: query
+      required: false
+      description: Maximum number of listing references to return. Between 1 and 1000.
+      schema:
+        type: integer
+        minimum: 1
+        maximum: 1000
+        default: 1000
+    offset:
+      name: offset
+      in: query
+      required: false
+      description: Number of listing references to skip before the first one returned.
+      schema:
+        type: integer
+        minimum: 0
+        default: 0
 
   schemas:
 
@@ -182,303 +285,285 @@ components:
         - `placesToStay` — Hotels, hostels, inns, and similar accommodations.
         - `standaloneProducts` — Activities, tours, restaurants, and similar.
 
-    Provider:
+    ListingKey:
       type: object
-      description: Reference to the listing in the external provider's system.
-      required:
-        - code
-        - id
-      properties:
-        code:
-          type: string
-          description: Identifier for the external data provider.
-          examples:
-            - partner-x
-        id:
-          type: string
-          description: The listing's ID in the provider's own system.
-          examples:
-            - PX-00042
-
-    AccessibilityInfo:
-      type: object
-      description: Accessibility details for a listing or room.
-      required:
-        - areas
-      properties:
-        areas:
-          type: array
-          description: Accessibility summary areas, each grouping one or more feature sets.
-          items:
-            $ref: '#/components/schemas/SummaryArea'
-        photos:
-          type: array
-          description: Optional collection of photo areas associated with the accessibility record.
-          items:
-            $ref: '#/components/schemas/PhotoArea'
-
-    SummaryArea:
-      type: object
-      required:
-        - name
-        - featureSets
-      properties:
-        name:
-          type: string
-          description: Human-readable label for this accessibility area.
-        featureSets:
-          type: array
-          description: Ordered list of feature sets that belong to this area.
-          items:
-            $ref: '#/components/schemas/FeatureSetObject'
-
-    FeatureSetObject:
-      type: object
-      required:
-        - type
-        - featureSet
-      properties:
-        type:
-          type: string
-          description: Logical type or category identifier for this feature set.
-        featureSet:
-          $ref: '#/components/schemas/FeatureSet'
-
-    FeatureSet:
-      type: object
-      description: A map of named features. Keys are feature identifiers; values are Feature objects.
-      additionalProperties:
-        $ref: '#/components/schemas/Feature'
-
-    Feature:
       description: |
-        A single accessibility feature. The `type` field discriminates the variant:
-        - `BOOLEAN` — yes/no flag.
-        - `NUMBER` — numeric measurement, optionally with a unit.
-        - `RANGE` — numeric value constrained between `min` and `max`.
-        - `SELECT` — one or more options chosen from a predefined list.
-        - `TEXT` — free-form text.
-      oneOf:
-        - $ref: '#/components/schemas/BooleanFeature'
-        - $ref: '#/components/schemas/NumberFeature'
-        - $ref: '#/components/schemas/RangeFeature'
-        - $ref: '#/components/schemas/SelectFeature'
-        - $ref: '#/components/schemas/TextFeature'
-      discriminator:
-        propertyName: type
-        mapping:
-          BOOLEAN: '#/components/schemas/BooleanFeature'
-          NUMBER:  '#/components/schemas/NumberFeature'
-          RANGE:   '#/components/schemas/RangeFeature'
-          SELECT:  '#/components/schemas/SelectFeature'
-          TEXT:    '#/components/schemas/TextFeature'
-
-    BooleanFeature:
-      type: object
+        Identifies a listing. A listing ID is unique only within its type, so a
+        listing is always identified by both.
       required:
-        - name
-        - type
-        - value
+        - listingId
+        - listingType
       properties:
-        name:
+        listingId:
           type: string
-        type:
-          type: string
-          const: BOOLEAN
-        value:
-          type: ['boolean', 'null']
-          description: The boolean answer, or null if unanswered.
-
-    NumberFeature:
-      type: object
-      required:
-        - name
-        - type
-        - value
-      properties:
-        name:
-          type: string
-        type:
-          type: string
-          const: NUMBER
-        value:
-          type: ['number', 'null']
-          description: The numeric answer, or null if unanswered.
-        unit:
-          type: string
-          description: Optional unit of measurement (e.g. "cm", "kg").
-
-    RangeFeature:
-      type: object
-      required:
-        - name
-        - type
-        - value
-        - min
-        - max
-      properties:
-        name:
-          type: string
-        type:
-          type: string
-          const: RANGE
-        value:
-          type: ['number', 'null']
-          description: The selected value within the range, or null if unanswered.
-        min:
-          type: number
-          description: Lower bound of the range.
-        max:
-          type: number
-          description: Upper bound of the range.
-
-    SelectFeature:
-      type: object
-      required:
-        - name
-        - type
-        - value
-        - isSingleSelect
-      properties:
-        name:
-          type: string
-        type:
-          type: string
-          const: SELECT
-        value:
-          oneOf:
-            - type: array
-              items:
-                $ref: '#/components/schemas/SelectFeatureOption'
-            - type: 'null'
-          description: The selected option(s), or null if unanswered.
-        isSingleSelect:
-          type: boolean
-          description: When true, only one option may be selected at a time.
-
-    SelectFeatureOption:
-      type: object
-      required:
-        - value
-        - label
-      properties:
-        value:
-          type: number
-          description: Numeric identifier for this option.
-        label:
-          type: string
-          description: Human-readable label for this option.
-
-    TextFeature:
-      type: object
-      required:
-        - name
-        - type
-        - value
-      properties:
-        name:
-          type: string
-        type:
-          type: string
-          const: TEXT
-        value:
-          type: ['string', 'null']
-          description: The text answer, or null if unanswered.
-
-    PhotoArea:
-      type: object
-      required:
-        - name
-        - sections
-      properties:
-        areaTag:
-          type: string
-          description: Optional tag used to categorize or identify this photo area.
-        name:
-          type: string
-          description: Human-readable label for this photo area.
-        sections:
-          type: array
-          description: Photo sections within this area.
-          items:
-            $ref: '#/components/schemas/PhotoSection'
-
-    PhotoSection:
-      type: object
-      required:
-        - name
-        - urls
-      properties:
-        sectionTag:
-          type: string
-          description: Optional tag used to categorize or identify this section.
-        name:
-          type: string
-          description: Human-readable label for this photo section.
-        urls:
-          type: array
-          description: List of photo URLs belonging to this section.
-          items:
-            type: string
-            format: uri
-
-    Room:
-      type: object
-      description: An individual room within a `placesToStay` listing.
-      required:
-        - id
-        - name
-        - provider
-        - accessibility
-      properties:
-        id:
-          type: string
-          description: Unique identifier for the room within the listing.
+          description: |
+            The listing's public catalog ID. An opaque string: do not assume
+            any format.
           examples:
-            - room-001
-        name:
-          type: string
-          description: Human-readable name of the room.
-          examples:
-            - Accessible King Room
-        provider:
-          $ref: '#/components/schemas/Provider'
-        accessibility:
-          $ref: '#/components/schemas/AccessibilityInfo'
-
-    Listing:
-      type: object
-      description: A catalog listing with accessibility information.
-      required:
-        - id
-        - type
-        - name
-        - provider
-        - accessibility
-      properties:
-        id:
-          type: string
-          description: Unique identifier for the listing within the catalog.
-          examples:
-            - hotel-abc-123
-        type:
+            - '1042'
+        listingType:
           $ref: '#/components/schemas/ListingType'
-        name:
-          type: string
-          description: Human-readable name of the listing.
-          examples:
-            - The Accessible Inn
-        provider:
-          $ref: '#/components/schemas/Provider'
-        accessibility:
-          $ref: '#/components/schemas/AccessibilityInfo'
-        rooms:
+
+    ListingReference:
+      description: A listing's identity and change status, without its content.
+      allOf:
+        - $ref: '#/components/schemas/ListingKey'
+        - type: object
+          required:
+            - updatedAt
+            - deleted
+          properties:
+            updatedAt:
+              type: string
+              format: date-time
+              description: |
+                Last time the listing changed, including changes to its
+                accessibility information and its deletion. ISO 8601, UTC.
+              examples:
+                - '2026-12-18T14:03:21Z'
+            deleted:
+              type: boolean
+              description: |
+                `true` when the listing is no longer available in the catalog.
+                Clients should remove it from their own copy.
+
+    ListingReferenceList:
+      type: object
+      required:
+        - listings
+        - pagination
+      properties:
+        listings:
+          type: array
+          items:
+            $ref: '#/components/schemas/ListingReference'
+        pagination:
+          $ref: '#/components/schemas/Pagination'
+
+    Pagination:
+      type: object
+      required:
+        - limit
+        - offset
+        - total
+      properties:
+        limit:
+          type: integer
+          description: The `limit` applied to this page.
+        offset:
+          type: integer
+          description: The `offset` applied to this page.
+        total:
+          type: integer
+          description: |
+            Number of listing references that match the request across all
+            pages. There are more pages while `offset + limit < total`.
+
+    ListingContent:
+      description: A listing reference with the listing's accessibility content.
+      allOf:
+        - $ref: '#/components/schemas/ListingReference'
+        - type: object
+          required:
+            - a11y
+          properties:
+            a11y:
+              description: The listing's accessibility content. `null` when the listing is deleted.
+              oneOf:
+                - $ref: '#/components/schemas/A11y'
+                - type: 'null'
+
+    ListingContentRequest:
+      type: object
+      required:
+        - listings
+      properties:
+        listings:
+          type: array
+          description: The listings to get the content of. Between 1 and 100 references.
+          minItems: 1
+          maxItems: 100
+          items:
+            $ref: '#/components/schemas/ListingKey'
+
+    ListingContentList:
+      type: object
+      required:
+        - listings
+        - notFound
+      properties:
+        listings:
+          type: array
+          description: The content of every requested listing that exists, deleted ones included.
+          items:
+            $ref: '#/components/schemas/ListingContent'
+        notFound:
+          type: array
+          description: The requested references that do not match any listing.
+          items:
+            $ref: '#/components/schemas/ListingKey'
+
+    A11y:
+      type: object
+      description: Accessibility content of a listing.
+      required:
+        - compliances
+        - information
+      properties:
+        compliances:
           type: array
           description: |
-            Rooms available in this listing. Present only for listings of type
-            `placesToStay`; absent for all other listing types.
+            Accessibility standards the listing has been assessed against, and
+            whether it meets each one. A compliance that cannot be determined
+            from the available information is left out.
           items:
-            $ref: '#/components/schemas/Room'
+            $ref: '#/components/schemas/Compliance'
+        information:
+          type: array
+          description: The listing's accessibility information, grouped into categories.
+          items:
+            $ref: '#/components/schemas/InformationCategory'
+
+    Compliance:
+      type: object
+      required:
+        - name
+        - value
+      properties:
+        name:
+          type: string
+          description: Identifier of the compliance.
+          examples:
+            - STEP_FREE_ENTRANCE
+        value:
+          type: boolean
+          description: Whether the listing meets the compliance.
+
+    InformationCategory:
+      type: object
+      description: A top-level group of accessibility areas, such as common areas or rooms.
+      required:
+        - id
+        - name
+        - areas
+        - groupedAreas
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+          description: Human-readable name of the category.
+        areas:
+          type: array
+          items:
+            $ref: '#/components/schemas/InformationArea'
+        groupedAreas:
+          type: array
+          description: Areas shown together under a common heading.
+          items:
+            $ref: '#/components/schemas/InformationAreaGroup'
+        attributes:
+          type: array
+          description: Attributes that apply to the category as a whole.
+          items:
+            $ref: '#/components/schemas/InformationAttribute'
+
+    InformationAreaGroup:
+      type: object
+      required:
+        - name
+        - icon
+        - innerAreas
+      properties:
+        name:
+          type: string
+        icon:
+          type: string
+          description: Identifier of the icon that represents the group.
+        innerAreas:
+          type: array
+          items:
+            $ref: '#/components/schemas/InformationArea'
+
+    InformationArea:
+      type: object
+      description: A physical area of the listing, such as the entrance or a bathroom.
+      required:
+        - id
+        - sections
+      properties:
+        id:
+          type: string
+        ids:
+          type: array
+          description: |
+            IDs of the source areas this area was built from. More than one means
+            several areas were merged into this one.
+          items:
+            type: string
+        name:
+          type: string
+        uniqueName:
+          type: string
+          description: Name that tells this area apart from others with the same name.
+        shortName:
+          type: string
+        icon:
+          type: string
+          description: Identifier of the icon that represents the area.
+        sections:
+          type: array
+          items:
+            $ref: '#/components/schemas/InformationSection'
+
+    InformationSection:
+      type: object
+      required:
+        - name
+        - displayName
+        - icon
+        - attributes
+      properties:
+        name:
+          type: string
+          description: Identifier of the section.
+        displayName:
+          type: string
+          description: Human-readable name of the section.
+        icon:
+          type: string
+          description: Identifier of the icon that represents the section.
+        attributes:
+          type: array
+          items:
+            $ref: '#/components/schemas/InformationAttribute'
+
+    InformationAttribute:
+      type: object
+      description: A single accessibility fact, ready to display.
+      required:
+        - label
+        - status
+      properties:
+        title:
+          type: string
+          description: Optional heading for the fact, such as the name of a measurement.
+        label:
+          type: string
+          description: The fact itself, such as "Step-free entrance" or "90 cm".
+        status:
+          type: string
+          enum:
+            - success
+            - warning
+            - neutral
+            - error
+          description: |
+            How the fact reads for accessibility:
+            - `success` — a positive accessibility feature.
+            - `warning` — a possible barrier.
+            - `error` — a barrier.
+            - `neutral` — informative only.
 
     ErrorResponse:
       type: object
@@ -490,11 +575,27 @@ components:
           type: string
           description: Human-readable explanation of the error.
           examples:
-            - Listing not found.
+            - Unauthorized.
 
   responses:
+    BadRequest:
+      description: A request parameter is missing or invalid.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+          examples:
+            invalidDate:
+              value:
+                message: '`updatedAfter` must be an ISO 8601 date-time with a time zone.'
+            tooManyListings:
+              value:
+                message: '`listings` must hold between 1 and 100 listing references.'
+            invalidLimit:
+              value:
+                message: '`limit` must be an integer between 1 and 1000.'
     Unauthorized:
-      description: The Bearer token is missing or invalid.
+      description: The `Authorization` header is missing, malformed, or its signature is invalid or expired.
       content:
         application/json:
           schema:
@@ -502,14 +603,4 @@ components:
           examples:
             default:
               value:
-                message: Unauthorized. A valid Bearer token is required.
-    NotFound:
-      description: No listing was found for the provided type and ID.
-      content:
-        application/json:
-          schema:
-            $ref: '#/components/schemas/ErrorResponse'
-          examples:
-            default:
-              value:
-                message: Listing not found.
+                message: Unauthorized.

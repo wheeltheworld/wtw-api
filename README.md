@@ -12,19 +12,33 @@ A REST API that gives third-party partners access to Wheel the World's catalog o
 
 Access to the API is granted on request. To obtain credentials reach out to our customer service team to get registered as a REST API Client.
 
-Keep your token secure and do not expose it in client-side code or public repositories. Wheel the World reserves the right to rotate or revoke tokens at any time.
+You receive an **API key** and a **shared secret**. Keep the shared secret on your servers: never expose it in client-side code or public repositories. Wheel the World reserves the right to rotate or revoke credentials at any time.
 
 ---
 
 ## Authentication
 
-Every request must include an `Authorization` header using the **Bearer** scheme:
+Every request must include a signed `Authorization` header:
 
 ```
-Authorization: Bearer <your_token>
+Authorization: SIGN apikey=<api_key>,signature=<signature>,timestamp=<timestamp>
 ```
 
-Requests with a missing or invalid token receive a `401 Unauthorized` response.
+- `timestamp` is the current Unix time in seconds (UTC).
+- `signature` is the lowercase hex SHA-512 digest of `api_key + shared_secret + timestamp`, concatenated with no separator.
+
+A signature is valid for 30 seconds, so compute a new one for each request and keep your clock in sync. Requests with a missing, invalid or expired signature receive a `401 Unauthorized` response. Code examples are in [`openapi.yaml`](./openapi.yaml).
+
+---
+
+## Endpoints
+
+| Method and path | What it returns |
+| --- | --- |
+| `GET /listings` | A reference to every listing: ID, type, last update and whether it was deleted. `?updatedAfter=<ISO 8601 date-time>` returns only the listings updated after that moment, deleted ones included. Paginated with `limit` (1–1000, default 1000) and `offset`; the response's `pagination.total` says how many match. |
+| `POST /listings/content` | The accessibility content (compliances and information) of up to 100 listings per request, named in the JSON body as `{ "listings": [{ "listingId", "listingType" }] }`. |
+
+To keep a copy of the catalog in sync, fetch every reference once, then poll `GET /listings?updatedAfter=<your last sync>` and fetch the content of what changed.
 
 ---
 
