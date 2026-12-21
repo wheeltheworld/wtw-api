@@ -68,6 +68,24 @@ info:
     Keep the same `updatedAfter` for every page of one sync. Results are sorted
     by `updatedAt`, oldest first, so a listing that changes while you page moves
     to the end of the list: you may see it twice, but you never miss it.
+
+    ## Rate limits
+    Each API key may make up to **60 requests per minute**, counted across all
+    endpoints over a fixed one-minute window. That is enough to pull a catalog
+    of 10,000 listings, references and content, in about two minutes.
+
+    Successful and `429` responses carry the current state of the limit:
+
+    | Header | Meaning |
+    | --- | --- |
+    | `RateLimit-Limit` | Requests allowed per window. |
+    | `RateLimit-Remaining` | Requests left in the current window. |
+    | `RateLimit-Reset` | Seconds until the current window ends. |
+
+    A request over the limit receives `429 Too Many Requests` with a
+    `Retry-After` header, in seconds. Wait that long before retrying. If your
+    integration needs a higher limit, contact the Wheel the World customer
+    service team.
   contact:
     name: Wheel the World Customer Service
     email: partners@wheeltheworld.com
@@ -110,6 +128,13 @@ paths:
       responses:
         '200':
           description: The listing references.
+          headers:
+            RateLimit-Limit:
+              $ref: '#/components/headers/RateLimit-Limit'
+            RateLimit-Remaining:
+              $ref: '#/components/headers/RateLimit-Remaining'
+            RateLimit-Reset:
+              $ref: '#/components/headers/RateLimit-Reset'
           content:
             application/json:
               schema:
@@ -138,6 +163,8 @@ paths:
           $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
 
   /listings/content:
     post:
@@ -175,6 +202,13 @@ paths:
       responses:
         '200':
           description: The content of the requested listings.
+          headers:
+            RateLimit-Limit:
+              $ref: '#/components/headers/RateLimit-Limit'
+            RateLimit-Remaining:
+              $ref: '#/components/headers/RateLimit-Remaining'
+            RateLimit-Reset:
+              $ref: '#/components/headers/RateLimit-Reset'
           content:
             application/json:
               schema:
@@ -226,6 +260,8 @@ paths:
           $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
 
 components:
 
@@ -239,6 +275,35 @@ components:
         `timestamp` is the current Unix time in seconds and `signature` is
         `hex(sha512(api_key + shared_secret + timestamp))`. Valid for 30 seconds.
         See the API description for details and examples.
+
+  headers:
+    RateLimit-Limit:
+      description: Requests allowed per one-minute window for this API key.
+      schema:
+        type: integer
+        examples:
+          - 60
+    RateLimit-Remaining:
+      description: Requests left in the current window.
+      schema:
+        type: integer
+        minimum: 0
+        examples:
+          - 42
+    RateLimit-Reset:
+      description: Seconds until the current window ends and the count starts over.
+      schema:
+        type: integer
+        minimum: 0
+        examples:
+          - 23
+    Retry-After:
+      description: Seconds to wait before making another request.
+      schema:
+        type: integer
+        minimum: 0
+        examples:
+          - 23
 
   parameters:
     updatedAfter:
@@ -604,3 +669,22 @@ components:
             default:
               value:
                 message: Unauthorized.
+    TooManyRequests:
+      description: The API key went over its rate limit. Retry after the number of seconds in `Retry-After`.
+      headers:
+        Retry-After:
+          $ref: '#/components/headers/Retry-After'
+        RateLimit-Limit:
+          $ref: '#/components/headers/RateLimit-Limit'
+        RateLimit-Remaining:
+          $ref: '#/components/headers/RateLimit-Remaining'
+        RateLimit-Reset:
+          $ref: '#/components/headers/RateLimit-Reset'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+          examples:
+            default:
+              value:
+                message: Rate limit exceeded. Retry in 23 seconds.

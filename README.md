@@ -42,6 +42,12 @@ To keep a copy of the catalog in sync, fetch every reference once, then poll `GE
 
 ---
 
+## Rate Limits
+
+Each API key may make up to **60 requests per minute**, across all endpoints. Successful and `429` responses carry `RateLimit-Limit`, `RateLimit-Remaining` and `RateLimit-Reset` (seconds until the window ends). A request over the limit receives `429 Too Many Requests` with a `Retry-After` header, in seconds. If your integration needs more, contact our customer service team.
+
+---
+
 ## API Reference
 
 The full specification — endpoints, request parameters, response schemas, and error codes — is defined in [`openapi.yaml`](./openapi.yaml).
